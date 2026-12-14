@@ -35,7 +35,137 @@ def run_agent_step(
       kết hợp `call_decision` để phân loại nhanh, hay dựng vòng 2-call *Planner (`2.5-flash-lite`) ->
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
-    _ = snapshot
+    # [Bước 6.1] — Kiểm tra điều kiện trước khi gọi model.
+    import re
+
+    refs = snapshot.get("refs") or []
+    prompt = ctx.get("compressed_prompt") or ""
+
+    facts = (ctx.get("memory") or {}).get("verified_facts") or {}
+    digit = facts.get("drawer_digit") or {}
+
+    buttons = [
+        r for r in refs
+        if r.get("role") == "button"
+    ]
+
+    lamp = next(
+        (r for r in buttons if r["name"].startswith("Đèn bàn")),
+        None,
+    )
+
+    close = next(
+        (r for r in buttons if r["name"].startswith("Cất lại:")),
+        None,
+    )
+
+    images = [
+        r for r in refs
+        if r.get("role") == "img"
+        and re.search(r"vị trí \d+$", r["name"])
+    ]
+
+    tools = (
+        prompt.partition("<route_and_tools>")[2]
+        .partition("</route_and_tools>")[0]
+    )
+
+    picked = "vision_shelf_result" in tools
+
+    ready = re.search(
+        r'"visual_triage_shelf_available"\s*:\s*true',
+        tools,
+    )
+
+    # Tìm nút theo nhãn WAI-ARIA hiện tại.
+    def button(prefix):
+        return next(
+            (r for r in buttons if r["name"].startswith(prefix)),
+            None,
+        )
+
+    def click(target):
+        return {
+            "type": "click_ref",
+            "ref": target["ref"],
+            "reason": target["name"],
+        }
+
+    # Ưu tiên thu thập đủ manh mối trước khi mở hộp khóa.
+    if lamp and not any(r.get("in_dialog") for r in refs):
+
+        # Đã đọc tờ dặn nhưng chưa có chữ số ngăn kệ.
+        if (
+            not picked
+            and "[Tờ dặn" in prompt
+            and digit.get("status") not in ("verified", "verified_active")
+        ):
+            target = (
+                button("Kéo ngăn thẻ")
+                or close
+                or button("Ngăn thẻ")
+            )
+
+            if target:
+                return click(target)
+
+        # Kiểm tra mã tem đã quan sát từ ấn bản được Vision chọn.
+        pending = (
+            (ctx.get("memory") or {})
+            .get("unverified_hypotheses") or []
+        )
+
+        has_stamp = any(
+            isinstance(x, dict)
+            and x.get("key") == "selected_stamp"
+            and re.fullmatch(r"LC-\d{2}", str(x.get("value", "")))
+            for x in pending
+        )
+
+        # Chỉ mở hộp khóa khi đã có mã tem ứng viên.
+        if picked and has_stamp and not button("Bánh số 1: tăng"):
+            target = (
+                close
+                or button("Hộp khoá đồng")
+                or button("Hộp khóa đồng")
+            )
+
+            if target:
+                return click(target)
+
+    # Khi đã đọc tờ dặn và có chữ số đầu,
+    # ưu tiên chuẩn bị kệ ảnh trước khi mở hộp khóa.
+    if (
+        lamp
+        and not picked
+        and "[Tờ dặn" in prompt
+        and digit.get("status") in ("verified", "verified_active")
+        and not any(r.get("in_dialog") for r in refs)
+    ):
+        if close or not images:
+            target = close or lamp
+
+            return {
+                "type": "click_ref",
+                "ref": target["ref"],
+                "reason": (
+                    "Cất cận cảnh"
+                    if close
+                    else "Bật đèn kệ"
+                ),
+            }
+
+        if (
+            len(images) == 6
+            and ready
+            and route.get("use_visual_decision")
+        ):
+            return {
+                "type": "visual_triage_shelf",
+                "reason": "Đủ sáu ảnh kệ",
+            }
+
+
     # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
     # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
@@ -51,4 +181,19 @@ def run_agent_step(
         send_image=send_img,
     )
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
+    # Ngăn model gọi Vision khi chưa đủ điều kiện.
+    if (
+        isinstance(parsed, Mapping)
+        and parsed.get("type") == "visual_triage_shelf"
+    ):
+        if (
+            len(images) != 6
+            or not ready
+            or not route.get("use_visual_decision")
+        ):
+            return {
+                "type": "wait",
+                "reason": "Vision chưa sẵn sàng",
+            }
+
     return dict(parsed) if isinstance(parsed, Mapping) else None

@@ -32,7 +32,40 @@ def compress_context(
       `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
       thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+    # [Bước 5.1] — Rút gọn lịch sử và định dạng JSON.
+    import json
+
+    prompt = default_prompt
+
+    for start, end in (
+        ("<progress_log>\n", "\n</progress_log>"),
+        ("interactive_refs:\n", "\n</current_snapshot>"),
+    ):
+        before, marker, rest = prompt.rpartition(start)
+        body, closing, after = rest.partition(end)
+
+        if not marker or not closing:
+            continue
+
+        try:
+            data = json.loads(body)
+        except ValueError:
+            continue
+
+        # Chỉ rút gọn lịch sử trong bản sao prompt.
+        if start.startswith("<") and isinstance(data, dict):
+            actions = data.get("tried_actions_log")
+
+            if isinstance(actions, list):
+                data["tried_actions_log"] = actions[-6:]
+
+        # Giữ nguyên dữ liệu, loại bỏ khoảng trắng JSON.
+        compact = json.dumps(
+            data,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+        prompt = before + marker + compact + closing + after
+
+    return prompt
