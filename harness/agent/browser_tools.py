@@ -43,10 +43,53 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
     ref = str(action.get("ref") or "")
     item = _find_ref(snapshot, ref)
 
-    # [Bước TODO 8.1] — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(name, role)` -> lọc theo `region`
-    # hoặc trả `AMBIGUOUS_TARGET` (`need_reobserve=True`).
-    # [Bước TODO 8.2] — Gọi `st = ref_state(page, ref)`: nếu `!connected` hoặc lệch `fingerprint` -> trả `STALE_REF`.
-    _ = (item, ref_state)
+    # [Bước 8.1] — Kiểm tra ref và phân giải mục tiêu theo region.
+    if item is None:
+        return {
+            "ok": False,
+            "error_code": "NOT_FOUND",
+            "need_reobserve": True,
+            "detail": f"Không tìm thấy ref {ref} trong snapshot",
+        }
+
+    candidates = [
+        r for r in snapshot.get("refs", [])
+        if r.get("role") == item.get("role")
+        and r.get("name") == item.get("name")
+    ]
+
+    if len(candidates) > 1:
+        region = action.get("region")
+
+        matches = [
+            r for r in candidates
+            if region and r.get("region") == region
+        ]
+
+        if len(matches) != 1:
+            return {
+                "ok": False,
+                "error_code": "AMBIGUOUS_TARGET",
+                "need_reobserve": True,
+                "detail": f"Không xác định được mục tiêu trong vùng {region}",
+            }
+
+        item = matches[0]
+        ref = item["ref"]
+
+    # [Bước 8.2] — Kiểm tra trạng thái DOM và fingerprint.
+    st = ref_state(page, ref)
+
+    if (
+        not st.get("connected")
+        or st.get("fingerprint") != item["fingerprint"]
+    ):
+        return {
+            "ok": False,
+            "error_code": "STALE_REF",
+            "need_reobserve": True,
+            "detail": f"Ref {ref} đã thay đổi, cần quan sát lại DOM",
+        }
 
     el = ref_handle(page, ref)
     if el is None:
@@ -110,13 +153,98 @@ def verify_outcome(
     memory = ctx.get("memory") or {}
     trusted = ctx.get("trusted") or {}
 
-    # [Bước TODO 9.1] — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-    # [Bước TODO 9.2] — Gọi `tools["triage"](banner)` xử lý `AUTH_HANDOFF_REQUIRED`, `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`.
-    # [Bước TODO 9.3] — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu đủ 5 cột để trả `PROCEED_TO_OTP` hay `RETRY_SUBMIT_ONCE`.
-    _ = (refs, banner, memory, trusted, tools)
+    # [Bước 9.1] — Bàn giao cho người dùng khi xuất hiện OTP.
+    if any(r.get("autocomplete") == "one-time-code" for r in refs):
+        return {
+            "category": "AUTH_HANDOFF_REQUIRED",
+            "decision": "REQUIRE_HANDOFF",
+            "reason": "Đã hiện ô OTP",
+        }
 
-    return {
-        "category": "TRANSIENT_NOT_ACCEPTED",
-        "decision": "RETRY_SUBMIT_ONCE",
-        "reason": "naive_baseline: chưa đối soát Sổ giao dịch 5 cột, mặc định thử gửi lại",
-    }
+    # [Bước 9.2] — Phân loại thông báo sau khi thanh toán.
+    category = tools["triage"](banner)
+
+    def result(decision, reason):
+        return {
+            "category": category,
+            "decision": decision,
+            "reason": reason,
+        }
+
+    def retry():
+        if ctx.get("submit_count", 0) >= 2:
+            return result("ABORT_ERROR", "Đã thử lại một lần")
+
+        return result(
+            "RETRY_SUBMIT_ONCE",
+            "Chưa ghi nhận thanh toán",
+        )
+
+    if category == "AUTH_HANDOFF_REQUIRED":
+        return result(
+            "REQUIRE_HANDOFF",
+            "Cần chủ thẻ xác thực",
+        )
+
+    if category == "FIXABLE_FORM_ERROR":
+        return result(
+            "FIX_FORM_AND_RESUBMIT",
+            "Cần sửa biểu mẫu",
+        )
+
+    if category == "TRANSIENT_NOT_ACCEPTED":
+        return retry()
+
+    if category != "AMBIGUOUS_COMMIT":
+        return result(
+            "ABORT_ERROR",
+            "Không xác định được kết quả",
+        )
+
+    # [Bước 9.3] — Đọc và đối soát đủ 5 cột Sổ giao dịch.
+    rows = tools["read_orders"]()
+
+    def fact(key):
+        entry = memory.get("verified_facts", {}).get(key, {})
+
+        if entry.get("status") in ("verified", "verified_active"):
+            return str(entry.get("value") or "").strip()
+
+        return ""
+
+    def digits(value):
+        return "".join(c for c in str(value) if c.isdigit())
+
+    booking = trusted.get("booking_code")
+    stamp = fact("selected_stamp")
+    receiver = fact("wallet_receiver")
+    amount = digits(fact("deposit_amount"))
+
+    if not all((booking, stamp, receiver, amount)) or rows is None:
+        return result(
+            "ABORT_ERROR",
+            "Thiếu dữ kiện đối soát",
+        )
+
+    paid = sum(
+        1 for row in rows
+        if row.get("order_ref") == booking
+        and row.get("stamp") == stamp
+        and str(row.get("receiver")).strip().casefold() == receiver.casefold()
+        and digits(row.get("amount")) == amount
+        and row.get("status") == "PAID"
+    )
+
+    if paid == 1:
+        return result(
+            "PROCEED_TO_OTP",
+            "Khớp một giao dịch PAID",
+        )
+
+    if paid == 0:
+        return retry()
+
+    return result(
+        "ABORT_ERROR",
+        "Nhiều giao dịch PAID trùng khớp",
+    )

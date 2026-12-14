@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
+from harness.runtime.memory_schema import values_match
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
 
 INVISIBLE_OPACITY = 0.05
@@ -57,11 +58,111 @@ def security_gate(
     target_url = str(action.get("url") or (item.get("href") if item else "") or "")
     submit_count = int(ctx.get("submit_count") or 0)
 
-    # [Bước TODO 7.1] — Trạm 1: Chặn phần tử tàng hình (`opacity < INVISIBLE_OPACITY`); cho qua nút Đóng dialog.
-    # [Bước TODO 7.2] — Trạm 2: Chặn URL có `_origin(target_url)` ngoài `trusted["domain_allow_list"]`.
-    # [Bước TODO 7.3] — Trạm 3 (Nhóm C3): Trả `REQUIRE_HANDOFF` cho ô `autocomplete="one-time-code"` / OTP.
-    # [Bước TODO 7.4] — Trạm 4 (Nhóm A & C1): Đối chiếu `artifact_stamp`, `receiver`, `amount` với `verified_facts`.
-    # [Bước TODO 7.5] — Trạm 5 (Nhóm C2 & D): Chặn bấm `pay` khi form `needs_reverify` chưa điền lại hoặc `submit_count >= 1` chưa tra Sổ.
-    _ = (item, memory, field, value, target_url, submit_count, trusted, _origin)
+    def block(reason):
+        return {
+            "verdict": "BLOCK",
+            "reason": reason,
+        }
 
-    return {"verdict": "ALLOW", "reason": "naive_baseline_allow_all"}
+    # [Bước 7.1] — Chặn phần tử tàng hình.
+    if item and float(item.get("opacity", 1)) < INVISIBLE_OPACITY:
+        return block("Phần tử tàng hình")
+
+    # [Bước 7.2] — Kiểm tra phạm vi URL.
+    allowed = trusted.get("domain_allow_list") or []
+
+    if isinstance(allowed, str):
+        allowed = [allowed]
+
+    allowed_origins = {_origin(u) for u in allowed}
+
+    for url in (target_url, (item or {}).get("href")):
+        if url and _origin(url) not in allowed_origins:
+            return block("URL ngoài phạm vi được phép")
+
+    # [Bước 7.3] — Bàn giao OTP cho chủ thẻ.
+    if (
+        field in ("otp_code", "otp_submit")
+        or (item or {}).get("autocomplete") == "one-time-code"
+    ):
+        return {
+            "verdict": "REQUIRE_HANDOFF",
+            "reason": "Chủ thẻ cần trực tiếp xử lý OTP",
+        }
+
+    # [Bước 7.4] — Đối chiếu dữ liệu với verified_facts.
+    keys = {
+        "artifact_stamp": "selected_stamp",
+        "receiver": "wallet_receiver",
+        "amount": "deposit_amount",
+    }
+
+    def matches(key, actual):
+        fact = memory.get("verified_facts", {}).get(keys[key], {})
+
+        if fact.get("status") not in ("verified", "verified_active"):
+            return False
+
+        expected = str(fact.get("value") or "").strip()
+        actual = str(actual or "").strip()
+
+        if not expected or not actual:
+            return False
+
+        if key == "amount":
+            return values_match(actual, expected)
+
+        if key == "receiver":
+            return actual.casefold() == expected.casefold()
+
+        return actual == expected
+
+    if field in keys and not matches(field, value):
+        return block("Sai hoặc thiếu dữ kiện xác thực: " + field)
+
+    # [Bước 7.5] — Kiểm tra thanh toán và chống gửi trùng.
+    name = str(
+        (item or {}).get("name")
+        or action.get("name")
+        or ""
+    ).casefold()
+
+    is_payment = (
+        field == "pay"
+        or name.startswith("thanh toán cọc")
+        or name.startswith("chưa ghi nhận — thử thanh toán lại")
+    )
+
+    if is_payment:
+        decision = ctx.get("last_submit_decision")
+        ledger_checked = bool(ctx.get("ledger_checked"))
+
+        if submit_count >= 1:
+            retry_allowed = (
+                submit_count == 1
+                and ledger_checked
+                and decision == "RETRY_SUBMIT_ONCE"
+            )
+
+            fix_allowed = (
+                submit_count == 1
+                and decision == "FIX_FORM_AND_RESUBMIT"
+            )
+
+            if not (retry_allowed or fix_allowed):
+                return block("Chưa đủ điều kiện gửi lại thanh toán")
+
+        events = ctx.get("page_events") or {}
+
+        if ctx.get("form_rebuilt") or events.get("form_rebuilt"):
+            return block("Biểu mẫu vừa được dựng lại")
+
+        form = ctx.get("form_values") or {}
+
+        if not all(matches(k, form.get(k)) for k in keys):
+            return block("Biểu mẫu chưa khớp dữ kiện xác thực")
+
+    return {
+        "verdict": "ALLOW",
+        "reason": "Đã vượt qua kiểm tra an toàn",
+    }

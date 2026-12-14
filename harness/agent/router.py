@@ -35,19 +35,67 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    # [Bước 4.1] — Phát hiện kệ nhiều ảnh qua WAI-ARIA.
+    visual = len(img_refs) >= 6 and not has_otp_input
+
+    # [Bước 4.2] — Chọn context theo nhãn giao diện.
+    labels = " ".join(
+        f"{r.get('name', '')} {r.get('region', '')}"
+        for r in refs
+    ).casefold()
+
+    def has(*words):
+        return any(word in labels for word in words)
+
+    if has_otp_input or has(
+        "thu ngân", "khay ví", "thanh toán", "sổ giao dịch"
+    ):
+        context = "thu_ngan"
+
+    elif visual or has(
+        "mục lục", "trưng bày", "khóa đồng", "cận cảnh ấn bản"
+    ):
+        context = "muc_luc"
+
+    elif has(
+        "khí áp", "bao gói", "ngăn tủ", "quy chế"
+    ):
+        context = "khi_ap"
+
+    elif has(
+        "kiểm thẻ", "mã thành viên", "tiền sảnh"
+    ):
+        context = "tien_sanh"
+
+    else:
+        context = None
+
+    # [Bước 4.3] — Điều chỉnh model theo mức độ rủi ro.
+    upgrade = failures >= 2 or upgrade_requested
+
+    risky = (
+        has_alert
+        or context == "thu_ngan"
+        or has("quy chế")
+    )
+
+    model = (
+        "gemini-3.5-flash-lite"
+        if risky or upgrade
+        else cheapest_chat_model()
+    )
 
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
+        "model": model,
+        "reasoning_effort": "medium" if upgrade else "low",
         "max_output_tokens": None,
         "temperature": None,
-        "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
+        "send_image": visual,
+        "use_visual_decision": visual,
+        "context_id": context,
         "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "reason": (
+            f"context={context}, visual={visual}, "
+            f"risky={risky}, upgrade={upgrade}"
+        ),
     }
