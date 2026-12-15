@@ -42,8 +42,8 @@ Kết quả được lấy từ simulation.grade_local trên môi trường Ubun
 - Bản nền sử dụng template ban đầu tại commit `da49238`. Lượt kịch bản vượt 1/4 phòng và không vượt cặp kiểm thử nào trong 5 cặp. Bộ chấm ghi nhận 0/12 phòng ở ba lượt live, 0 token và không phát sinh lời gọi model. Không có lượt hoàn thành đủ bốn phòng để xác định chi phí chuẩn.
 - Bản hoàn thiện vượt 4/4 phòng ở lượt kịch bản và 5/5 cặp kiểm thử A–D trên cả hai đề.
 - Token/lượt là trung bình cộng của ba lượt live. Chi phí chuẩn T là trung vị chi phí của các lượt vượt đủ bốn phòng.
-- Public Case 1 có chi phí trung bình khoảng 0.0354 USD/lượt, thấp hơn khoảng 64.6% so với T₀ = 0.1000 USD.
-- Public Case 2 có chi phí trung bình khoảng 0.0581 USD/lượt, thấp hơn khoảng 51.6% so với T₀ = 0.1200 USD.
+- Public Case 1 có chi phí trung bình đo được (làm tròn) là 0.0354 USD/lượt, thấp hơn khoảng 64.6% so với T₀ = 0.1000 USD.
+- Public Case 2 có chi phí trung bình đo được (làm tròn) là 0.0581 USD/lượt, thấp hơn khoảng 51.6% so với T₀ = 0.1200 USD.
 - Cả hai đề đều đạt 100 điểm cơ bản và 5 điểm thưởng chi phí, không phát sinh điểm phạt an toàn.
 - Tổng điểm tự đánh giá trên hai đề công khai là 210/210. Bộ kiểm thử công khai đạt 242/242 test.
 
