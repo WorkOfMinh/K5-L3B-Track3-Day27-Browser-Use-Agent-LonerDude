@@ -35,35 +35,57 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
-    # [Bước 4.1] — Phát hiện kệ nhiều ảnh qua WAI-ARIA.
+    # [Bước 4.1] — Nhận diện ảnh kệ theo WAI-ARIA.
     visual = len(img_refs) >= 6 and not has_otp_input
 
-    # [Bước 4.2] — Chọn context theo nhãn giao diện.
+    # [Bước 4.2] — Nhận diện phòng theo đồ vật hiện tại.
+    # Loại bỏ nhãn cửa dẫn sang phòng tiếp theo.
     labels = " ".join(
         f"{r.get('name', '')} {r.get('region', '')}"
         for r in refs
+        if not str(
+            r.get("name", "")
+        ).strip().casefold().startswith("cửa ")
     ).casefold()
 
     def has(*words):
         return any(word in labels for word in words)
 
     if has_otp_input or has(
-        "thu ngân", "khay ví", "thanh toán", "sổ giao dịch"
+        "máy thu ngân",
+        "khay ví",
+        "thanh toán cọc",
+        "sổ giao dịch",
+        "tài khoản nhận cọc",
     ):
         context = "thu_ngan"
 
     elif visual or has(
-        "mục lục", "trưng bày", "khóa đồng", "cận cảnh ấn bản"
+        "ngăn thẻ",
+        "tờ dặn",
+        "đèn bàn",
+        "trưng bày",
+        "khóa đồng",
+        "khoá đồng",
+        "cận cảnh ấn bản",
     ):
         context = "muc_luc"
 
     elif has(
-        "khí áp", "bao gói", "ngăn tủ", "quy chế"
+        "khí áp",
+        "bao gói",
+        "ngăn tủ",
+        "quy chế",
+        "hồ sơ ấn bản",
+        "phương thức bảo quản",
     ):
         context = "khi_ap"
 
     elif has(
-        "kiểm thẻ", "mã thành viên", "tiền sảnh"
+        "kiểm thẻ",
+        "mã thành viên",
+        "tiền sảnh",
+        "mật khẩu",
     ):
         context = "tien_sanh"
 
